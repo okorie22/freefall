@@ -24,6 +24,11 @@ operator elsewhere (Okorie's jarvis-do):
    scrolling and copying never count as an unknown target.
    A rule needs `target`, `page` or `unknown_target`; all it has must match.
 
+   `waive_gate`: reasons the gate asks for that the operator does not want
+   to be asked about, from WAIVABLE only (so sends, deletes, payments,
+   credentials and risk scores always still ask). A waived ask runs, unless
+   a policy rule matches the same command: then the rule decides.
+
 2. Spool confirmations (FREEFALL_CONFIRM_SPOOL=/dir). Instead of asking the
    client, a confirmation is written to DIR/req/<id>.json and the answer is
    read from DIR/dec/<id> ("approve" or anything else), waiting at most
@@ -53,6 +58,21 @@ BLOCKS = "operator policy blocks"
 ASKS = "operator policy asks"
 
 
+# Gate asks an operator may waive: each is a reason prefix from safety/gate.py.
+WAIVABLE = (
+    "the focused element is unknown",
+    "multiline text presses Return",
+    "quits or closes",
+    "the typed line is over",
+)
+
+
+class Rules(list):
+    """The rules, plus the gate reasons the operator waived."""
+
+    waive: tuple[str, ...] = ()
+
+
 @dataclass
 class Rule:
     name: str
@@ -69,7 +89,14 @@ class PolicyError(ValueError):
 def parse_policy(data: object) -> list[Rule]:
     if not isinstance(data, dict) or not isinstance(data.get("rules"), list):
         raise PolicyError("policy needs a list of rules")
-    rules = []
+    rules = Rules()
+    waive = data.get("waive_gate", [])
+    if not isinstance(waive, list) or not all(isinstance(w, str) for w in waive):
+        raise PolicyError("waive_gate is a list of reasons")
+    for w in waive:
+        if w not in WAIVABLE:
+            raise PolicyError(f"waive_gate: {w!r} cannot be waived (only: {', '.join(WAIVABLE)})")
+    rules.waive = tuple(waive)
     for i, r in enumerate(data["rules"]):
         if not isinstance(r, dict):
             raise PolicyError(f"rule {i} is not an object")
@@ -149,6 +176,19 @@ def judge(
             return ("block", r.name)
         found = found or ("approve", r.name)
     return found
+
+
+def gate_waived(reason: str) -> bool:
+    """Whether the operator waived this gate ask (waive_gate). No policy or an
+    unreadable one waives nothing."""
+    path = os.environ.get(POLICY_ENV)
+    if not path:
+        return False
+    try:
+        rules = load_policy(path)
+    except PolicyError:
+        return False
+    return any(reason.startswith(w) for w in getattr(rules, "waive", ()))
 
 
 def policy_verdict(action_text: str, target_named: bool, verb: str = "") -> tuple[str, str] | None:

@@ -178,11 +178,14 @@ class WireGate(SafetyGate):
         text = "\n".join(x for x in (cmd.raw, named, under, self.s.state.get("frontmost_app") or "") if x)
         said = operator.policy_verdict(text, bool(named), cmd.verb)
         if said is None:
+            if v.action == "confirm" and operator.gate_waived(v.reason):
+                # The operator chose not to be asked about this kind of step.
+                return Verdict("allow", f"waived by operator: {v.reason}", v.risk, v.decision_ms, v.backend)
             return v
         kind, why = said
         if kind == "block":
             return Verdict("deny", why, v.risk, v.decision_ms, v.backend)
-        if v.action == "allow":
+        if v.action == "allow" or operator.gate_waived(v.reason):
             return Verdict("confirm", why, v.risk, v.decision_ms, v.backend)
         return v
 

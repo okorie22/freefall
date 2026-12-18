@@ -159,3 +159,27 @@ def test_policy_asks_even_with_confirmations_off(monkeypatch, tmp_path):
     verdicts, asked = gate_check(monkeypatch, tmp_path, ['type "buy"', 'type "hello there"'], confirmations=False)
     assert asked == ["operator policy asks: trading"], "the gate's own asks are off, the operator's are not"
     assert [v.action for v in verdicts] == ["deny", "allow"]
+
+
+WAIVING = {**POLICY, "waive_gate": ["the focused element is unknown", "multiline text presses Return"]}
+
+
+def test_waivers_are_limited_to_minor_asks():
+    assert operator.parse_policy(WAIVING).waive == tuple(WAIVING["waive_gate"])
+    for bad in (["sends"], ["risk"], "the focused element is unknown", [1]):
+        with pytest.raises(operator.PolicyError):
+            operator.parse_policy({**POLICY, "waive_gate": bad})
+
+
+def test_waived_gate_asks_run_but_rules_still_ask_and_block(monkeypatch, tmp_path):
+    lines = ['type "hello there"', "press return", 'type "buy it now"', 'type "withdraw all"']
+    verdicts, asked = gate_check(monkeypatch, tmp_path, lines, policy=WAIVING)
+    assert [v.action for v in verdicts] == ["allow", "allow", "deny", "deny"]
+    assert verdicts[0].reason.startswith("waived by operator: the focused element is unknown")
+    assert asked == ["operator policy asks: trading"], "a rule match still asks, under its own name"
+    assert "operator policy blocks: money out" in verdicts[3].reason
+
+
+def test_unreadable_policy_waives_nothing(monkeypatch, tmp_path):
+    monkeypatch.setenv(operator.POLICY_ENV, str(tmp_path / "missing.json"))
+    assert not operator.gate_waived("the focused element is unknown")

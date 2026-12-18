@@ -498,6 +498,9 @@ class Brain:
         self._stroke_capped = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
+        # Okorie: a task that only asks for information is done when the answer
+        # is given; the screen showing a change is no test for it.
+        self._info_task = False
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
@@ -2233,6 +2236,34 @@ class Brain:
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
+    async def _classify_info(self, task: str) -> bool:
+        """Whether the task only asks for information (decide.information_only).
+        Unknown counts as no: such a task is checked the usual way."""
+        if self.decider is None or self.cfg.guide or self.cfg.dry_run:
+            return False
+        answers = await self._decide([dq.information_only()], text=f"Task: {task}")
+        p = answers[0].probability if answers else None
+        info = p is not None and p >= 0.6  # the offline and test deciders say 0.5 to anything
+        self.print(f"information-only task: {'yes' if info else 'no'} (p={p if p is None else round(p, 2)})")
+        self._log("info_task", info=info, p=p)
+        return info
+
+    async def _verify_answer(self, summary: str) -> float | None:
+        """answer_given for an information-only task: the answer is the say
+        lines and the done summary, judged with the newest frame."""
+        frame = self.ring.newest()
+        said = " ".join(self.said[-4:])
+        answers = await self._decide(
+            [dq.answer_given()],
+            text=f"Task: {self.task}\nAnswer: {said}\nDone summary: {summary}",
+            images=[frame] if frame is not None else [],
+        )
+        if not answers or answers[0].probability is None:
+            return None
+        p = answers[0].probability
+        self.print(f"answer_given p={p:.2f} ({answers[0].backend}, {answers[0].latency_ms:.0f} ms)")
+        return p
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
         if self._frames_held_now():
@@ -2319,6 +2350,7 @@ class Brain:
             )
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
+        self._info_task = await self._classify_info(task)
         result = RunResult("max_turns")
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
@@ -2349,6 +2381,7 @@ class Brain:
             early = None
             if (
                 self._turn_mutated
+                and not self._info_task  # an answer, not the screen, finishes it
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
                 and self.cfg.early_done_threshold is not None
@@ -2464,6 +2497,27 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
+                if self._info_task:
+                    await self._settle()
+                    p = await self._verify_answer(summary)
+                    result.verified_p = p
+                    if p is not None and p < self.cfg.done_threshold:
+                        if self._after_repeat(changes0, result):
+                            break
+                        if turn < self.cfg.max_turns:
+                            self.print(f"answer refused: answer_given p={p:.2f} < {self.cfg.done_threshold}, continuing")
+                            self.feedback.append(
+                                "The answer does not yet give what the task asks for. Find the information "
+                                "on screen (scroll or open what holds it), then answer with say and write done."
+                            )
+                            self._done_summary = None
+                            continue
+                        result.status, result.summary = "unverified", summary
+                        result.error = f"the answer did not give what the task asked for (answer_given p={p:.2f}; no turns left)"
+                        break
+                    # A missing verdict leaves the answer standing: nothing was changed.
+                    result.status, result.summary = "done", summary
+                    break
                 if (self.cfg.verify_done or acted) and await self._settle():
                     # The done turn's own action changed nothing on screen
                     # (public #624): that is not done, whatever the summary says.

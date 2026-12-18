@@ -27,6 +27,8 @@ __all__ = [
     "addressed_to_agent",
     "target",
     "step_done",
+    "information_only",
+    "answer_given",
     "risk",
     "needs_replan",
     "MalformedDecision",
@@ -110,6 +112,33 @@ def step_done() -> Question:
         name="step_done",
         kind="predicate",
         instructions=("Looking at the latest screenshot, has the expected effect described in the text happened?"),
+    )
+
+
+def information_only() -> Question:
+    return Question(
+        name="information_only",
+        kind="predicate",
+        instructions=(
+            "Does this task only ask for information: to read, look up, check, count, compare, "
+            "summarize or report something, with nothing to change, create, send, save, buy or "
+            "configure in any app? Opening, navigating, scrolling and clicking through tabs or "
+            "pages to find the information still counts as only asking for information."
+        ),
+    )
+
+
+def answer_given() -> Question:
+    return Question(
+        name="answer_given",
+        kind="predicate",
+        instructions=(
+            "The text holds a task that asks for information and the agent's answer. Does the "
+            "answer give the information the task asks for, specifically, and does nothing in "
+            "the latest screenshot contradict it? Information the agent read earlier in the "
+            "task may have scrolled out of view: that is fine. An answer that only says it "
+            "could not find, see or finish something is no."
+        ),
     )
 
 
