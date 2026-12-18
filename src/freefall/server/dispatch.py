@@ -17,7 +17,8 @@ from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Co
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety import operator
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside
 from ..tasks.routines import Recording
 
 
@@ -165,8 +166,46 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
+    async def assess(self, cmd, *args, **kwargs):
+        # Forward exactly what the caller gave (SafetyGate.assess's signature).
+        v = await super().assess(cmd, *args, **kwargs)
+        if v.action == "deny" or cmd.verb not in MUTATING:
+            return v
+        given = dict(zip(("frame", "context", "under", "targets"), args)) | kwargs
+        under, targets = given.get("under") or "", given.get("targets") or ()
+        # Okorie fork: the operator's policy can only make a verdict stricter.
+        named = self._describe(cmd, under, targets)
+        text = "\n".join(x for x in (cmd.raw, named, under, self.s.state.get("frontmost_app") or "") if x)
+        said = operator.policy_verdict(text, bool(named), cmd.verb)
+        if said is None:
+            return v
+        kind, why = said
+        if kind == "block":
+            return Verdict("deny", why, v.risk, v.decision_ms, v.backend)
+        if v.action == "allow":
+            return Verdict("confirm", why, v.risk, v.decision_ms, v.backend)
+        return v
+
+    def ordered_verdict(self, cmd, v):
+        # Okorie fork: the operator's approvals ask even with confirmations off.
+        if v.action == "confirm" and v.reason.startswith(operator.ASKS):
+            return v
+        return super().ordered_verdict(cmd, v)
+
     async def ask(self, cmd, verdict):
         s = self.s
+        spool = operator.spool_dir()
+        if spool:
+            # Okorie fork: the launcher relays this to the operator (PWA).
+            await s.label("Waiting for the operator")
+            target = verdict.reason.removeprefix("target is ")
+            what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+            try:
+                return await operator.ask_spool(spool, what, verdict.reason, s.state.get("frontmost_app"))
+            except OSError:
+                return False
+            finally:
+                await s.label("Working")
         key = uuid.uuid4().hex
         await s.label("Waiting for you")
         # A floor on the target names what the line lands on: `press space
