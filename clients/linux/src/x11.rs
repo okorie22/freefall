@@ -46,6 +46,7 @@ struct Atoms {
     wm_pid: u32,
     wm_state: u32,
     wm_state_hidden: u32,
+    active_window: u32,
 }
 
 /// One X connection with what every backend needs from it.
@@ -69,6 +70,7 @@ impl X11 {
             wm_pid: atom(b"_NET_WM_PID")?,
             wm_state: atom(b"_NET_WM_STATE")?,
             wm_state_hidden: atom(b"_NET_WM_STATE_HIDDEN")?,
+            active_window: atom(b"_NET_ACTIVE_WINDOW")?,
         };
         Ok(X11 {
             conn,
@@ -85,6 +87,15 @@ impl X11 {
             .and_then(|c| c.reply().ok())
             .and_then(|r| r.value32().map(|v| v.collect()))
             .unwrap_or_default()
+    }
+
+    /// The pid that owns the window manager's active window, if it says.
+    fn active_pid(&self) -> Option<u32> {
+        let w = *self.prop32(self.root, self.atoms.active_window, AtomEnum::WINDOW, 1).first()?;
+        if w == x11rb::NONE {
+            return None;
+        }
+        self.prop32(w, self.atoms.wm_pid, AtomEnum::CARDINAL, 1).first().copied()
     }
 
     /// Top-level ancestor (child of the root) of `w`.
@@ -689,7 +700,21 @@ impl Input for XTestInput {
         if self.user_holds_modifier()? {
             return Err("bad_command: the user holds a modifier key".into());
         }
-        for op in input::ops(events)? {
+        let ops = input::ops(events)?;
+        // Okorie fork: keys go to the focused window. In Private mode (drive
+        // bound to one app) the model sees only that app, so a key may go
+        // out only while that app's window is the active one; a click on the
+        // app (pointer events stay allowed) is how it gets there.
+        if let Some(t) = target
+            && ops.iter().any(|op| matches!(op, Op::Key { .. }))
+        {
+            let active = self.x.active_pid();
+            let ours = active == Some(t.pid) && ProcProbe.start_time(t.pid) == Some(t.start_time);
+            if !ours {
+                return Err("off_target_window: keys go to the active window, which is not the bound app; click the app first".into());
+            }
+        }
+        for op in ops {
             match op {
                 Op::Motion { x, y } => {
                     self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16)?;
