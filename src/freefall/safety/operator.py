@@ -168,6 +168,14 @@ def policy_verdict(action_text: str, target_named: bool, verb: str = "") -> tupl
     return (kind, f"{BLOCKS if kind == 'block' else ASKS}: {name}")
 
 
+def log(line: str) -> None:
+    """One line in the brain log for the launcher: `operator: <what happened>`."""
+    import sys
+
+    sys.stderr.write("operator: " + line.replace("\n", " ") + "\n")
+    sys.stderr.flush()
+
+
 def spool_dir() -> str | None:
     return os.environ.get(SPOOL_ENV) or None
 

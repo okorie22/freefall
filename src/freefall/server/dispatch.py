@@ -230,6 +230,15 @@ class WireGate(SafetyGate):
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)
+        if operator.spool_dir() and v.action != "allow":
+            # Okorie fork: say in the brain log what was blocked or asked, so the
+            # launcher can tell its caller (the client only hears "denied").
+            done = await self._finalize(cmd, v)
+            operator.log(f"{done.action}: {cmd.raw[:160]} ({done.reason[:200]})")
+            return done
+        return await self._finalize(cmd, v)
+
+    async def _finalize(self, cmd, v):
         s = self.s
         await s.emit(
             "computer.safety.finished",
